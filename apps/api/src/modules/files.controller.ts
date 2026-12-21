@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { Controller, Delete, Get, HttpCode, Param, Post, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Controller, Delete, Get, HttpCode, Logger, Param, Post, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Scope } from '../auth/decorators.js';
@@ -92,6 +93,8 @@ function disposition(kind: 'inline' | 'attachment', name: string): string {
 @Controller('workspaces/:workspaceId/files')
 @UseGuards(WorkspaceMemberGuard)
 export class FilesController {
+  private readonly log = new Logger('Arquivos');
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
@@ -157,7 +160,14 @@ export class FilesController {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('content-security-policy', "default-src 'none'; sandbox");
     res.setHeader('cache-control', 'private, no-store');
-    (obj.Body as Readable).pipe(res);
+    try {
+      await pipeline(obj.Body as Readable, res);
+    } catch (err) {
+      // Os cabeçalhos já foram enviados: não há como responder erro. O pipeline encerra a conexão e o
+      // navegador marca o download como incompleto. Cancelar o download também cai aqui e é normal.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'ERR_STREAM_PREMATURE_CLOSE') this.log.error({ fileId: f.id, error: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   @Delete(':id')

@@ -5,6 +5,11 @@
  */
 const HOP_BY_HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "proxy-connection", "te", "trailer", "host", "content-length"]);
 
+/** Espera máxima pela resposta da API: evita deixar a tela carregando para sempre. */
+const RESPONSE_TIMEOUT_MS = 15_000;
+/** Envio de arquivo: a API só responde depois de receber tudo (o Node também corta em 5 min). */
+const UPLOAD_TIMEOUT_MS = 5 * 60_000;
+
 function apiOrigin(): string {
   return (process.env.API_ORIGIN ?? "http://localhost:4000").replace(/\/+$/, "");
 }
@@ -22,6 +27,10 @@ async function proxy(req: Request, ctx: { params: Promise<{ path: string[] }> })
   headers.set("x-forwarded-proto", incoming.protocol.replace(":", ""));
 
   const hasBody = req.method !== "GET" && req.method !== "HEAD";
+  const isUpload = req.headers.get("content-type")?.startsWith("multipart/form-data") ?? false;
+  // O prazo vale só até a resposta começar; depois disso, um download pode levar o tempo que precisar.
+  const waiting = new AbortController();
+  const timer = setTimeout(() => waiting.abort(), isUpload ? UPLOAD_TIMEOUT_MS : RESPONSE_TIMEOUT_MS);
   let upstream: Response;
   try {
     upstream = await fetch(target, {
@@ -30,8 +39,7 @@ async function proxy(req: Request, ctx: { params: Promise<{ path: string[] }> })
       body: hasBody ? req.body : undefined,
       redirect: "manual",
       cache: "no-store",
-      // Sem resposta em 15 s: devolve 502 em vez de deixar a tela carregando para sempre.
-      signal: AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]),
+      signal: AbortSignal.any([req.signal, waiting.signal]),
       // Necessário para enviar o corpo como stream no fetch do Node.
       ...(hasBody ? { duplex: "half" } : {}),
     } as RequestInit);
@@ -40,6 +48,8 @@ async function proxy(req: Request, ctx: { params: Promise<{ path: string[] }> })
       { type: "about:blank", title: "Serviço indisponível", status: 502, code: "API_UNREACHABLE", detail: "Não foi possível falar com a API agora. Tente novamente em instantes." },
       { status: 502, headers: { "content-type": "application/problem+json" } },
     );
+  } finally {
+    clearTimeout(timer);
   }
 
   const out = new Headers();

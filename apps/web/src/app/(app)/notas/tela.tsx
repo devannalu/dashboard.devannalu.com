@@ -19,6 +19,8 @@ import { useData, useList } from "@/lib/use-data";
 type Tab = "inbox" | "projetos" | "ideias" | "todas" | "arquivadas";
 type SaveState = "salvo" | "salvando" | "pendente" | "erro" | "conflito";
 
+/** Pausa na digitação que dispara o salvamento automático. */
+const AUTOSAVE_MS = 800;
 const DRAFT_KEY = (id: string) => `nota-rascunho:${id}`;
 
 function readDraft(note: NoteDto): { title: string; content: string } | null {
@@ -48,64 +50,101 @@ function NoteEditor({ note, onChanged, onDeleted }: { note: NoteDto; onChanged: 
   const [confirm, setConfirm] = useState(false);
   const version = useRef(note.version);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const text = useRef({ title, content });
+  /** Contam as edições do texto: iguais = tudo que está na tela já foi salvo. */
+  const edits = useRef(draft ? 1 : 0);
+  const savedEdits = useRef(0);
+  /** Um salvamento por vez: cada um precisa da versão devolvida pelo anterior. */
+  const queue = useRef<Promise<void>>(Promise.resolve());
   const projects = useList<ProjectDto>(ws("/projects"));
   const ideas = useList<IdeaDto>(ws("/ideas"));
 
-  const save = useCallback(
-    async (data: Partial<NoteDto> & { archived?: boolean }, force = false) => {
+  function clearDraft() {
+    try {
+      localStorage.removeItem(DRAFT_KEY(note.id));
+    } catch {
+      /* ignora */
+    }
+  }
+
+  function cancelTimer() {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+  }
+
+  /** Põe um salvamento na fila. `data` nulo = o texto que estiver na tela quando chegar a vez dele. */
+  function save(data: (Partial<NoteDto> & { archived?: boolean }) | null, force = false) {
+    queue.current = queue.current.then(async () => {
+      const editsSent = edits.current;
+      const body = data ?? { ...text.current };
       setState("salvando");
       try {
-        const saved = await api<NoteDto>(ws(`/notes/${note.id}`), { method: "PATCH", body: force ? data : { ...data, version: version.current } });
+        const saved = await api<NoteDto>(ws(`/notes/${note.id}`), { method: "PATCH", body: force ? body : { ...body, version: version.current } });
         version.current = saved.version;
-        setState("salvo");
-        try {
-          localStorage.removeItem(DRAFT_KEY(note.id));
-        } catch {
-          /* ignora */
-        }
+        if (data === null) savedEdits.current = editsSent;
+        // O que foi digitado durante o envio continua pendente, com o rascunho guardado.
+        const allSaved = savedEdits.current === edits.current;
+        setState(allSaved ? "salvo" : "pendente");
+        if (allSaved) clearDraft();
         onChanged(saved);
       } catch (e) {
         setState(e instanceof ApiError && e.code === "VERSION_CONFLICT" ? "conflito" : "erro");
       }
-    },
-    [note.id, ws, onChanged],
-  );
+    });
+  }
 
   function edit(nextTitle: string, nextContent: string) {
     setTitle(nextTitle);
     setContent(nextContent);
     setState("pendente");
+    text.current = { title: nextTitle, content: nextContent };
+    edits.current += 1;
     try {
-      localStorage.setItem(DRAFT_KEY(note.id), JSON.stringify({ title: nextTitle, content: nextContent }));
+      localStorage.setItem(DRAFT_KEY(note.id), JSON.stringify(text.current));
     } catch {
       /* ignora */
     }
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void save({ title: nextTitle, content: nextContent }), 800);
+    cancelTimer();
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      save(null);
+    }, AUTOSAVE_MS);
   }
 
-  // Salva antes de trocar de nota ou sair da página.
   useEffect(() => {
-    const flush = (e: BeforeUnloadEvent) => {
-      if (timer.current) e.preventDefault();
+    const warn = (e: BeforeUnloadEvent) => {
+      if (savedEdits.current !== edits.current) e.preventDefault();
     };
-    window.addEventListener("beforeunload", flush);
-    return () => window.removeEventListener("beforeunload", flush);
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
   }, []);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
+
+  // Ao trocar de nota ou de página com um salvamento agendado, salva na hora.
+  const saveOnLeave = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    saveOnLeave.current = () => {
+      if (!timer.current) return;
+      cancelTimer();
+      save(null);
+    };
+  });
+  useEffect(() => () => saveOnLeave.current(), []);
 
   async function reloadServer() {
-    const fresh = await api<NoteDto>(ws(`/notes/${note.id}`));
-    version.current = fresh.version;
-    setTitle(fresh.title);
-    setContent(fresh.content);
-    setState("salvo");
-    onChanged(fresh);
+    try {
+      const fresh = await api<NoteDto>(ws(`/notes/${note.id}`));
+      cancelTimer();
+      version.current = fresh.version;
+      text.current = { title: fresh.title, content: fresh.content };
+      savedEdits.current = edits.current;
+      clearDraft();
+      setTitle(fresh.title);
+      setContent(fresh.content);
+      setState("salvo");
+      onChanged(fresh);
+    } catch (e) {
+      toast(errorMessage(e));
+    }
   }
 
   async function toTask() {
@@ -120,7 +159,8 @@ function NoteEditor({ note, onChanged, onDeleted }: { note: NoteDto; onChanged: 
   async function remove() {
     try {
       await api(ws(`/notes/${note.id}`), { method: "DELETE" });
-      localStorage.removeItem(DRAFT_KEY(note.id));
+      cancelTimer();
+      clearDraft();
       toast("Nota excluída");
       onDeleted();
     } catch (e) {
@@ -137,13 +177,13 @@ function NoteEditor({ note, onChanged, onDeleted }: { note: NoteDto; onChanged: 
           {label[state]}
         </span>
         <div className="ml-auto flex gap-1">
-          <IconButton variant="ghost" label={note.pinned ? "Desafixar" : "Fixar no topo"} aria-pressed={note.pinned} onClick={() => void save({ pinned: !note.pinned })}>
+          <IconButton variant="ghost" label={note.pinned ? "Desafixar" : "Fixar no topo"} aria-pressed={note.pinned} onClick={() => save({ pinned: !note.pinned })}>
             <Pin aria-hidden className={cn(note.pinned && "fill-current text-accent-text")} />
           </IconButton>
           <IconButton variant="ghost" label="Criar tarefa a partir da nota" onClick={() => void toTask()}>
             <CheckSquare aria-hidden />
           </IconButton>
-          <IconButton variant="ghost" label={note.archivedAt ? "Desarquivar" : "Arquivar"} onClick={() => void save({ archived: !note.archivedAt })}>
+          <IconButton variant="ghost" label={note.archivedAt ? "Desarquivar" : "Arquivar"} onClick={() => save({ archived: !note.archivedAt })}>
             {note.archivedAt ? <ArchiveRestore aria-hidden /> : <Archive aria-hidden />}
           </IconButton>
           <IconButton variant="ghost" label="Excluir nota" onClick={() => setConfirm(true)}>
@@ -157,7 +197,7 @@ function NoteEditor({ note, onChanged, onDeleted }: { note: NoteDto; onChanged: 
           <Button size="sm" variant="secondary" onClick={() => void reloadServer()}>
             Usar a do servidor
           </Button>
-          <Button size="sm" onClick={() => void save({ title, content }, true)}>
+          <Button size="sm" onClick={() => save(null, true)}>
             Manter a minha
           </Button>
         </div>
@@ -177,7 +217,7 @@ function NoteEditor({ note, onChanged, onDeleted }: { note: NoteDto; onChanged: 
         className="min-h-[50vh] w-full resize-y rounded-xl border border-line bg-field p-4 text-sm leading-relaxed outline-none focus-visible:border-accent-text"
       />
       <div className="grid gap-2 sm:grid-cols-2">
-        <Select aria-label="Projeto da nota" value={note.projectId ?? ""} onChange={(e) => void save({ projectId: e.target.value || null })}>
+        <Select aria-label="Projeto da nota" value={note.projectId ?? ""} onChange={(e) => save({ projectId: e.target.value || null })}>
           <option value="">Sem projeto</option>
           {projects.items.map((p) => (
             <option key={p.id} value={p.id}>
@@ -185,7 +225,7 @@ function NoteEditor({ note, onChanged, onDeleted }: { note: NoteDto; onChanged: 
             </option>
           ))}
         </Select>
-        <Select aria-label="Ideia da nota" value={note.ideaId ?? ""} onChange={(e) => void save({ ideaId: e.target.value || null })}>
+        <Select aria-label="Ideia da nota" value={note.ideaId ?? ""} onChange={(e) => save({ ideaId: e.target.value || null })}>
           <option value="">Sem ideia</option>
           {ideas.items
             .filter((i) => i.status !== "CONVERTED" || i.id === note.ideaId)

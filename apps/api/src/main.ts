@@ -1,10 +1,14 @@
 import { ConsoleLogger, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
 import { csrfProtection } from './auth/csrf.middleware.js';
 import { requestContext } from './common/request-context.middleware.js';
 import { EnvValidationError, parseEnv, type Env } from './config/env.js';
 import { loadDotEnv } from './config/load-dotenv.js';
+
+/** Uma nota tem até 1 milhão de caracteres (contrato); em UTF-8 e com escapes do JSON, pode passar de 2 MB. */
+const JSON_BODY_LIMIT = '5mb';
 
 /** Configura a aplicação (usado também pelos testes e2e, para testar o app real). */
 export function configureApp(app: INestApplication, env: Env): INestApplication {
@@ -13,6 +17,8 @@ export function configureApp(app: INestApplication, env: Env): INestApplication 
   (app.getHttpAdapter().getInstance() as { set(k: string, v: unknown): void }).set('trust proxy', env.TRUST_PROXY_HOPS);
   app.use(requestContext);
   app.use(csrfProtection(env.APP_ORIGIN));
+  // Depois do CSRF: requisição recusada não tem o corpo lido.
+  (app as NestExpressApplication).useBodyParser('json', { limit: JSON_BODY_LIMIT });
   app.enableShutdownHooks();
   if (env.NODE_ENV !== 'production') app.enableCors({ origin: env.APP_ORIGIN, credentials: true });
   return app;
