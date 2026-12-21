@@ -135,6 +135,14 @@
   }
 }
 
+/* Esconde a barra de rolagem (pedido da owner); roda, toque e teclado continuam rolando. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* Rótulo mono em caixa alta (cabeçalhos de seção). */
 @utility label-mono {
   font-family: var(--font-space-mono), ui-monospace, monospace;
@@ -240,6 +248,10 @@ select option {
 .pet-breathe { transform-origin: 50% 100%; animation: pet-breathe 4s ease-in-out infinite; }
 .pet-jump { animation: pet-jump 0.7s ease-out, pet-breathe 4s ease-in-out 0.7s infinite; }
 .pet-heart { animation: pet-heart 1.2s ease-out forwards; }
+
+html {
+  @apply scrollbar-none;
+}
 
 body {
   background: var(--bg);

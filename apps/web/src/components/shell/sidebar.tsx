@@ -50,7 +50,7 @@ export function Sidebar({ collapsed, onToggleCollapsed, drawerOpen, onNavigate }
         </span>
       </Link>
 
-      <nav aria-label="Seções" className="relative flex-1 overflow-y-auto px-3">
+      <nav aria-label="Seções" className="scrollbar-none relative flex-1 overflow-y-auto px-3">
         {NAV_GROUPS.map((g) => (
           <div key={g.id} className="mb-4">
             <p className={cn("mb-1.5 px-3 font-mono text-[10px] font-bold tracking-[0.16em] uppercase opacity-55", collapsed && "lg:sr-only")}>{g.label}</p>

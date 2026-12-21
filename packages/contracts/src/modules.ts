@@ -277,6 +277,7 @@ export interface GithubRepoDto {
   /** Organização dona; `null` = repositório pessoal. */
   org: string | null;
   pushedAt: string | null;
+  createdAt: string;
   /** Projeto já criado a partir deste repositório, se houver. */
   projectId: string | null;
 }
@@ -286,6 +287,16 @@ export interface GithubReposDto {
   data: GithubRepoDto[];
   /** Organizações cujo token falhou (o resto da lista continua aparecendo). */
   failedOrgs?: string[];
+}
+
+/** Resultado da sincronização dos projetos vinculados com o GitHub. */
+export interface GithubSyncDto {
+  configured: boolean;
+  /** Último push de cada projeto vinculado (id do projeto → data ISO). Informativo: nunca muda status ou progresso. */
+  pushes: Record<string, string>;
+  /** Repositórios criados no GitHub depois da última importação e que ainda não são projeto. */
+  newRepos: number;
+  failedOrgs: string[];
 }
 
 export const githubImportSchema = z.object({
