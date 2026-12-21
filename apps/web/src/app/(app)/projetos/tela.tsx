@@ -1,7 +1,7 @@
 "use client";
 
 import { projectCategoryLabel, type ProjectCategory, type ProjectDto } from "@studio/contracts";
-import { FolderKanban, GitBranch, Plus } from "lucide-react";
+import { FolderKanban, GitBranch, Plus, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -11,7 +11,8 @@ import { ProjectSheet } from "@/components/app/project-sheet";
 import { Button } from "@/components/ui/button";
 import { Card, EmptyState, Progress, Skeleton } from "@/components/ui/display";
 import { Input, Select } from "@/components/ui/field";
-import { fmtDate } from "@/lib/format";
+import { fmtDate, ymdOf } from "@/lib/format";
+import { useGithubSync } from "@/lib/github-sync";
 import { useQueryParam } from "@/lib/query";
 import { useSession } from "@/lib/session";
 import { useList } from "@/lib/use-data";
@@ -31,6 +32,8 @@ export default function Projetos() {
   const [importing, setImporting] = useState(false);
 
   const list = useList<ProjectDto>(ws("/projects"));
+  const github = useGithubSync();
+  const hasLinked = list.items.some((p) => p.githubRepoId);
   const filtered = list.items.filter(
     (p) => (tab === "ALL" || p.category === tab) && (!status || p.status === status) && (!q || p.name.toLowerCase().includes(q.toLowerCase())),
   );
@@ -44,6 +47,11 @@ export default function Projetos() {
         description="Pessoais, produtos próprios, clientes e trabalho profissional. O progresso vem das tarefas concluídas."
         actions={
           <>
+            {hasLinked && (
+              <Button variant="secondary" loading={github.syncing} icon={<RefreshCw aria-hidden className="size-4" />} onClick={() => void github.sync(true)}>
+                Atualizar do GitHub
+              </Button>
+            )}
             <Button variant="secondary" icon={<GitBranch aria-hidden className="size-4" />} onClick={() => setImporting(true)}>
               Importar do GitHub
             </Button>
@@ -71,6 +79,22 @@ export default function Projetos() {
         </Select>
       </div>
 
+      {hasLinked && github.error && <LoadError message={github.error} onRetry={() => void github.sync(true)} />}
+      {(github.data?.failedOrgs.length ?? 0) > 0 && (
+        <p role="alert" className="glass rounded-xl px-4 py-3 text-sm font-semibold text-warn">
+          Não consegui ler os repositórios de: {github.data!.failedOrgs.join(", ")}. Confira o token dessa organização.
+        </p>
+      )}
+      {(github.data?.newRepos ?? 0) > 0 && (
+        <div role="status" className="glass flex flex-wrap items-center gap-3 rounded-xl px-4 py-3 text-sm">
+          <span className="flex-1 font-semibold">
+            {github.data!.newRepos === 1 ? "1 repositório novo no GitHub ainda não é projeto." : `${github.data!.newRepos} repositórios novos no GitHub ainda não são projetos.`}
+          </span>
+          <Button size="sm" onClick={() => setImporting(true)}>
+            Escolher quais importar
+          </Button>
+        </div>
+      )}
       {list.error && <LoadError message={list.error} onRetry={list.reload} />}
       {list.loading && !list.data ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
@@ -114,6 +138,7 @@ export default function Projetos() {
                       <GitBranch aria-hidden className="size-3" /> {p.githubFullName}
                     </span>
                     <GithubTags org={p.githubOrg} archived={p.githubArchived} />
+                    {github.data?.pushes[p.id] && <span className="font-mono text-xs text-text-2">último push {fmtDate(ymdOf(github.data.pushes[p.id]!))}</span>}
                   </div>
                 )}
                 <Progress value={p.progress?.percent ?? null} label={`Progresso de ${p.name}`} />
@@ -123,7 +148,7 @@ export default function Projetos() {
         </ul>
       )}
 
-      <GithubImportSheet open={importing} onOpenChange={setImporting} onImported={list.reload} />
+      <GithubImportSheet open={importing} onOpenChange={setImporting} onImported={() => { void list.reload(); void github.sync(); }} />
       <ProjectSheet open={creating} onOpenChange={setCreating} project={null} onSaved={(p) => router.push(`/projetos/${p.id}`)} />
     </>
   );

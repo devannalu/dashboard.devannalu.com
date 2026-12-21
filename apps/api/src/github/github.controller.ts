@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
-import { githubImportSchema, type GithubContributionsDto, type GithubImportInput, type GithubReposDto } from '@studio/contracts';
+import { Body, Controller, Get, HttpCode, Post, Query, UseGuards } from '@nestjs/common';
+import { githubImportSchema, type GithubContributionsDto, type GithubImportInput, type GithubReposDto, type GithubSyncDto } from '@studio/contracts';
 import { Scope } from '../auth/decorators.js';
 import { AppException } from '../common/problem.filter.js';
 import { ZodPipe } from '../common/zod.pipe.js';
@@ -40,6 +40,36 @@ export class GithubController {
     });
     const byRepo = new Map(linked.map((p) => [p.githubRepoId, p.id]));
     return { configured: true, data: repos.map((r) => ({ ...r, projectId: byRepo.get(r.id) ?? null })), failedOrgs };
+  }
+
+  /**
+   * Relê o GitHub e atualiza o vínculo dos projetos importados (nome do repositório, endereço, arquivado).
+   * Nome, descrição e status do projeto são da usuária e nunca mudam aqui. Repositório que não veio na
+   * lista (token sem acesso, organização fora do ar) mantém os dados que já tinha.
+   */
+  @Post('sync')
+  @HttpCode(200)
+  async sync(@Scope() scope: WorkspaceScope, @Query('fresh') fresh?: string): Promise<GithubSyncDto> {
+    if (!this.repos.configured) return { configured: false, pushes: {}, newRepos: 0, failedOrgs: [] };
+    const { repos, failedOrgs } = await this.repos.list(Date.now(), fresh === '1');
+    const linked = await this.prisma.db.project.findMany({
+      where: inScope(scope, { githubRepoId: { not: null } }),
+      select: { id: true, githubRepoId: true, githubFullName: true, githubUrl: true, githubArchived: true, createdAt: true },
+    });
+    const byId = new Map(repos.map((r) => [r.id, r]));
+    const pushes: Record<string, string> = {};
+    for (const p of linked) {
+      const r = byId.get(p.githubRepoId!);
+      if (!r) continue;
+      if (r.pushedAt) pushes[p.id] = r.pushedAt;
+      // Só grava o que mudou: regravar mexeria no `updatedAt`, que ordena a lista de projetos.
+      if (r.fullName === p.githubFullName && r.url === p.githubUrl && r.archived === p.githubArchived) continue;
+      await this.prisma.db.project.updateMany({ where: inScope(scope, { id: p.id }), data: { githubFullName: r.fullName, githubUrl: r.url, githubArchived: r.archived } });
+    }
+    const linkedIds = new Set(linked.map((p) => p.githubRepoId));
+    const lastImport = Math.max(0, ...linked.map((p) => p.createdAt.getTime()));
+    const newRepos = lastImport === 0 ? 0 : repos.filter((r) => !r.archived && !linkedIds.has(r.id) && Date.parse(r.createdAt) > lastImport).length;
+    return { configured: true, pushes, newRepos, failedOrgs };
   }
 
   /**

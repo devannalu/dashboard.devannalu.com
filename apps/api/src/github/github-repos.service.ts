@@ -16,6 +16,7 @@ interface RawRepo {
   private: boolean;
   archived: boolean;
   pushed_at: string | null;
+  created_at: string;
 }
 
 export type RepoInfo = Omit<GithubRepoDto, 'projectId'>;
@@ -98,5 +99,6 @@ function toInfo(r: RawRepo, org: string | null): RepoInfo {
     archived: r.archived,
     org,
     pushedAt: r.pushed_at,
+    createdAt: r.created_at,
   };
 }
